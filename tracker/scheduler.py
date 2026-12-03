@@ -1,0 +1,216 @@
+"""Background refresh: works through route grids slowly, one search at a time.
+
+Rules that keep Google from blocking us:
+  * one search at a time, with a randomized pause between searches
+  * if Google refuses a request, stop everything for a while (backoff)
+  * each route refreshes only every N hours unless the user asks
+"""
+
+import logging
+import random
+import threading
+from collections import deque
+from datetime import date, datetime, timedelta
+
+from .db import DB, cells_for_route, now_iso
+from .notify import desktop_notify
+from .search import Blocked, search_cell
+
+log = logging.getLogger(__name__)
+
+MAX_CONSECUTIVE_ERRORS = 4
+
+
+def _parse(ts):
+    return datetime.fromisoformat(ts) if ts else None
+
+
+class Refresher:
+    def __init__(self, db: DB):
+        self.db = db
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._lock = threading.Lock()
+        self._manual = deque()
+        self.paused = False
+        self.blocked_until: datetime | None = None
+        self.current = None          # {"route_id", "label", "done", "total", "cell"}
+        self.last_message = "Idle"
+        self._thread = threading.Thread(target=self._run, name="refresher", daemon=True)
+
+    # ------------------------------------------------------------ control
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+
+    def refresh_now(self, route_id: int):
+        with self._lock:
+            if route_id not in self._manual:
+                self._manual.append(route_id)
+        self._wake.set()
+
+    def set_paused(self, paused: bool):
+        self.paused = bool(paused)
+        self.last_message = "Paused" if paused else "Resumed"
+        self._wake.set()
+
+    def clear_block(self):
+        self.blocked_until = None
+        self._wake.set()
+
+    def status(self) -> dict:
+        cur = dict(self.current) if self.current else None
+        with self._lock:
+            queued = list(self._manual)
+        return {
+            "paused": self.paused,
+            "blocked_until": self.blocked_until.isoformat(sep=" ", timespec="minutes")
+            if self.blocked_until and self.blocked_until > datetime.now() else None,
+            "current": cur,
+            "queued": queued,
+            "message": self.last_message,
+        }
+
+    # ------------------------------------------------------------ internals
+    def _sleep(self, seconds: float) -> bool:
+        """Interruptible sleep. Returns False if the app is stopping."""
+        self._wake.clear()
+        self._wake.wait(timeout=seconds)
+        return not self._stop.is_set()
+
+    def _next_route(self):
+        with self._lock:
+            while self._manual:
+                rid = self._manual.popleft()
+                r = self.db.get_route(rid)
+                if r:
+                    return r, True
+        now = datetime.now()
+        due = []
+        for r in self.db.list_routes():
+            if not r["active"]:
+                continue
+            if date.fromisoformat(r["last_dep"]) < date.today():
+                continue
+            last = _parse(r["last_refresh_at"])
+            if last is None or now - last >= timedelta(hours=float(r["refresh_hours"])):
+                due.append((last or datetime.min, r))
+        if due:
+            due.sort(key=lambda x: x[0])
+            return due[0][1], False
+        return None, False
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                if self.paused:
+                    self._sleep(5)
+                    continue
+                if self.blocked_until and datetime.now() < self.blocked_until:
+                    self._sleep(min(30, (self.blocked_until - datetime.now()).total_seconds()))
+                    continue
+                self.blocked_until = None
+                route, manual = self._next_route()
+                if not route:
+                    self.current = None
+                    if self.last_message.startswith(("Refreshing", "Resumed")):
+                        self.last_message = "Up to date"
+                    self._sleep(30)
+                    continue
+                self._refresh_route(route, manual)
+            except Exception as e:  # never let the worker die
+                log.exception("Refresher error")
+                self.last_message = f"Unexpected error: {e}"
+                self._sleep(30)
+
+    def _refresh_route(self, route, manual=False):
+        rid = route["id"]
+        label = f"{route['origin']} to {route['dest']}"
+        cells = cells_for_route(route)
+        if not manual:
+            # Resume an interrupted pass: skip cells checked recently.
+            fresh_after = datetime.now() - timedelta(hours=float(route["refresh_hours"]) / 2)
+            last = self.db.last_status_per_cell(rid)
+            cells = [c for c in cells
+                     if not (c in last and last[c]["status"] == "ok"
+                             and _parse(last[c]["checked_at"]) >= fresh_after)]
+        settings = self.db.get_settings()
+        delay = float(settings.get("delay_seconds", 10))
+        backoff = float(settings.get("block_backoff_minutes", 45))
+        proxy = settings.get("proxy") or None
+
+        self.current = {"route_id": rid, "label": label, "done": 0, "total": len(cells), "cell": None}
+        self.last_message = f"Refreshing {label}"
+        errors_in_a_row = 0
+
+        for i, (dep, nights) in enumerate(cells):
+            if self._stop.is_set() or self.paused:
+                break
+            if not self.db.get_route(rid):        # deleted mid-refresh
+                break
+            self.current["cell"] = f"{dep} +{nights}n"
+            try:
+                result = search_cell(route["origin"], route["dest"], dep, nights, proxy=proxy)
+                errors_in_a_row = 0
+            except Blocked as e:
+                self.db.add_check(rid, dep, nights, {"status": "blocked"})
+                self.blocked_until = datetime.now() + timedelta(minutes=backoff)
+                msg = (f"Google is limiting requests. Pausing searches until "
+                       f"{self.blocked_until:%I:%M %p}.")
+                self.last_message = msg
+                self.db.add_notification(rid, msg)
+                log.warning("Blocked: %s", e)
+                self.current = None
+                return
+            except Exception as e:
+                errors_in_a_row += 1
+                self.db.add_check(rid, dep, nights, {"status": "error"})
+                log.warning("Search error %s %s+%s: %s", label, dep, nights, e)
+                if errors_in_a_row >= MAX_CONSECUTIVE_ERRORS:
+                    msg = (f"Searches for {label} keep failing ({type(e).__name__}). "
+                           "Google may have changed its site; try updating faster-flights.")
+                    self.last_message = msg
+                    self.db.add_notification(rid, msg)
+                    self.db.update_route(rid, last_refresh_at=now_iso())
+                    self.current = None
+                    return
+                result = None
+
+            if result:
+                self.db.add_check(rid, dep, nights, result)
+                if result["status"] == "ok":
+                    self._maybe_alert(rid, dep, nights, result)
+
+            self.current["done"] = i + 1
+            if i < len(cells) - 1:
+                if not self._sleep(max(2.0, random.uniform(0.6, 1.4) * delay)):
+                    return
+
+        else:
+            self.db.update_route(rid, last_refresh_at=now_iso())
+            self.last_message = f"Finished {label} at {datetime.now():%I:%M %p}"
+        self.current = None
+
+    def _maybe_alert(self, rid, dep, nights, result):
+        route = self.db.get_route(rid)
+        if not route or not route["target_price"]:
+            return
+        price = result["nonstop"] if route["alert_nonstop"] else result["cheapest"]
+        if price is None or price > route["target_price"]:
+            return
+        last = self.db.last_alert(rid, dep, nights)
+        if last and price >= last["price"]:
+            return       # already told the user about this price or a lower one
+        d = date.fromisoformat(dep)
+        airlines = result["nonstop_airlines"] if route["alert_nonstop"] else result["cheapest_airlines"]
+        kind = "nonstop round trip" if route["alert_nonstop"] else "round trip"
+        msg = (f"{route['origin']} to {route['dest']}: ${price} {kind}, "
+               f"leaving {d:%a %b} {d.day}, {nights} nights ({airlines}). "
+               f"Your target is ${route['target_price']}.")
+        self.db.record_alert(rid, dep, nights, price)
+        self.db.add_notification(rid, msg)
+        if self.db.get_settings().get("desktop_notifications", "1") == "1":
+            desktop_notify("Flight price drop", msg)

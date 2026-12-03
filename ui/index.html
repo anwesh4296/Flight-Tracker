@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Tracker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="Routes">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>
+      <span>Flight Tracker</span>
+    </div>
+    <nav id="routeList" class="route-list"></nav>
+    <button id="addRouteBtn" class="btn add-route">Add a route</button>
+  </aside>
+
+  <main class="main">
+    <div id="empty" class="empty" hidden>
+      <h1>Track a route</h1>
+      <p>Pick two airports, a window of departure dates and the trip lengths you'd consider. The tracker checks every combination in the background and keeps a history of each price.</p>
+      <button class="btn primary" data-action="add">Add your first route</button>
+    </div>
+
+    <section id="routeView" hidden>
+      <header class="route-head">
+        <div class="route-title">
+          <h1 id="rtCodes"></h1>
+          <p id="rtWindow"></p>
+        </div>
+        <div class="route-actions">
+          <button id="refreshBtn" class="btn">Refresh now</button>
+          <button id="editBtn" class="btn">Edit</button>
+        </div>
+      </header>
+
+      <dl class="stats" id="stats"></dl>
+
+      <div class="grid-tools">
+        <div class="seg" role="radiogroup" aria-label="Price to show">
+          <button role="radio" aria-checked="true" data-metric="cheapest">Cheapest</button>
+          <button role="radio" aria-checked="false" data-metric="nonstop">Nonstop only</button>
+        </div>
+        <div class="legend" aria-hidden="true">
+          <span>Cheaper</span><i class="ramp"></i><span>Pricier</span>
+          <span class="legend-low">Lowest fare</span>
+        </div>
+      </div>
+
+      <div class="grid-wrap">
+        <table id="grid" class="grid"></table>
+      </div>
+    </section>
+  </main>
+
+  <aside class="detail" id="detail" aria-live="polite"></aside>
+
+  <footer class="statusbar">
+    <span id="statusDot" class="dot"></span>
+    <span id="statusText">Starting</span>
+    <span class="progress" id="progress" hidden><i id="progressBar"></i></span>
+    <span class="spacer"></span>
+    <button id="pauseBtn" class="link">Pause searches</button>
+    <button id="settingsBtn" class="link">Settings</button>
+    <button id="bellBtn" class="link bell" aria-label="Alerts">Alerts <b id="bellCount" hidden></b></button>
+  </footer>
+</div>
+
+<div id="alertsPanel" class="popover" hidden>
+  <h2>Alerts</h2>
+  <ul id="alertsList"></ul>
+</div>
+
+<dialog id="routeDialog">
+  <form id="routeForm" method="dialog">
+    <h2 id="routeDialogTitle">Add a route</h2>
+    <div class="row two">
+      <label>From<input name="origin" maxlength="3" placeholder="AUS" required autocomplete="off"></label>
+      <label>To<input name="dest" maxlength="3" placeholder="MCO" required autocomplete="off"></label>
+    </div>
+    <div class="row two">
+      <label>First departure<input name="first_dep" type="date" required></label>
+      <label>Last departure<input name="last_dep" type="date" required></label>
+    </div>
+    <label>Trip lengths, in nights<input name="lengths" placeholder="3, 4, 5, 7" required></label>
+    <div class="row two">
+      <label>Check every
+        <select name="refresh_hours">
+          <option value="3">3 hours</option>
+          <option value="6" selected>6 hours</option>
+          <option value="12">12 hours</option>
+          <option value="24">24 hours</option>
+        </select>
+      </label>
+      <label>Alert me at or below ($)<input name="target_price" type="number" min="1" placeholder="Optional"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="alert_nonstop"> Only alert on nonstop fares</label>
+    <p class="estimate" id="estimate"></p>
+    <p class="form-error" id="routeError" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn danger" id="deleteRouteBtn" hidden>Delete route</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="routeSubmit">Start tracking</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="settingsDialog">
+  <form id="settingsForm" method="dialog">
+    <h2>Settings</h2>
+    <label>Seconds between searches
+      <input name="delay_seconds" type="number" min="4" step="1">
+      <small>Longer is slower but less likely to get blocked by Google.</small>
+    </label>
+    <label>Minutes to wait after a block
+      <input name="block_backoff_minutes" type="number" min="10" step="5">
+    </label>
+    <label>Proxy (optional)
+      <input name="proxy" placeholder="http://user:pass@host:port" autocomplete="off">
+      <small>Only needed if you're blocked often.</small>
+    </label>
+    <label class="check"><input type="checkbox" name="desktop_notifications"> Show desktop notifications for price alerts</label>
+    <label class="check"><input type="checkbox" name="keep_in_tray"> <span id="keepLabel">Keep checking prices in the tray when I close the window</span></label>
+    <label class="check" id="startupRow"><input type="checkbox" name="start_with_windows"> <span id="startupLabel">Start with Windows, hidden in the tray</span></label>
+    <p class="form-error" id="settingsError" role="alert"></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary">Save settings</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
