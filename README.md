@@ -11,6 +11,7 @@ drops to your target price.
 
 - [How it works](#how-it-works)
 - [Requirements](#requirements)
+- [Sharing with friends](#sharing-with-friends)
 - [Get the code](#get-the-code)
 - [Build on Windows](#build-on-windows)
 - [Build on macOS](#build-on-macos)
@@ -54,6 +55,49 @@ SQLite database on your computer.
 
 Each platform's app must be built on that platform. A Windows build won't run on
 a Mac, and the reverse.
+
+## Sharing with friends
+
+GitHub builds both apps for you. Friends don't need Python or this code: they
+download a zip from the repository's **Releases** page and follow
+[docs/INSTALL.md](docs/INSTALL.md), which is also the text of every release
+page.
+
+To publish a version:
+
+1. Set `__version__` in `tracker/__init__.py`, for example `"1.2.0"`, and commit.
+2. Push a matching tag:
+
+   ```
+   git tag v1.2.0
+   git push origin main v1.2.0
+   ```
+
+3. The **Build and release** workflow (`.github/workflows/release.yml`) runs the
+   tests, builds `FlightTracker-1.2.0-Windows.zip` on Windows and
+   `FlightTracker-1.2.0-macOS.zip` on a Mac, starts each packaged app once to
+   check it loads, and publishes the release. It takes about 10 minutes.
+
+To try a build without releasing it, open the **Actions** tab, choose **Build
+and release**, and click **Run workflow**. The zips appear under the run's
+**Artifacts**.
+
+Copies installed from a release check GitHub for newer releases and show
+**Version … is available** in the status bar. Copies you build yourself skip
+that check.
+
+Limits worth knowing:
+
+- **The apps aren't code-signed**, so Windows and macOS warn on first launch.
+  docs/INSTALL.md walks friends through it. Removing the warnings needs an
+  Apple Developer account ($99 a year) and a Windows code-signing certificate.
+- **The Mac build is for Apple Silicon** (M1 and newer), because GitHub's
+  standard Mac builders are Apple Silicon.
+- **Private repositories** use GitHub Actions minutes, and Mac minutes count
+  10 times. A release takes roughly 15 minutes of Windows time and 5 of Mac
+  time (about 65 counted minutes). Public repositories don't use minutes.
+- Friends' downloads need access to the repository, so a public repository is
+  the simplest way to share.
 
 ## Get the code
 
@@ -141,22 +185,38 @@ then open http://127.0.0.1:8765/.
 
 ## Using the app
 
-- **Add a route:** two 3-letter airport codes (for example AUS and MCO), a first
-  and last departure date up to 120 days apart, and the trip lengths you'd
-  consider, in nights. The form shows how many combinations that is and how
-  long one full check takes.
-- **The grid:** each square is the cheapest round trip for one adult for that
+- **Add a route:** in **From** and **To**, type a city, airport name, state or
+  code ("orlando", "o'hare", "florida", "MCO") and pick from the list. Choose
+  **All … area** to track every airport in a metro area at once, such as JFK,
+  LGA and EWR for New York; you can remove any of them. Then pick the travelers
+  and cabin, a first and last departure date up to 120 days apart, the days of
+  the week you'd leave on, and the trip lengths you'd consider, in nights. The
+  form shows how many searches that is and how long one full check takes.
+- **Metro areas** search every airport pair for each square and keep the
+  cheapest, so 3 airports take 3 times as many searches. The side panel shows
+  which airports the fare is between. A route can have up to 6 airport pairs.
+- **Travelers:** prices are totals for the whole group, as Google shows them,
+  so set alert prices for the whole group too. Airports, travelers and cabin
+  can't change after a route is added, because the price history would mix
+  different trips.
+- **The grid:** each square is the cheapest round trip for that
   departure date and trip length. Green is cheaper, rose is pricier, and the
   yellow corner marks the lowest fare. An arrow shows the change since the
   previous check.
 - **Nonstop only:** switches every square to the cheapest nonstop fare.
 - **Details:** click a square to see its price history and open that exact
-  search in Google Flights. With nothing selected, the side panel shows the
+  search in Google Flights. After three checks it also shows how the price
+  compares: lowest seen, average, and whether it's below or above average. With nothing selected, the side panel shows the
   route's lowest fare over time.
 - **Alerts:** set an alert price when adding or editing a route. You get a
   desktop notification, plus an entry under **Alerts**, when any combination
   reaches it, and again only if it drops further. Tick **Only alert on nonstop
   fares** to ignore connecting flights.
+- **Phone alerts:** install the free [ntfy](https://ntfy.sh) app, then in
+  **Settings** click **Make one up for me** under Phone alerts and subscribe to
+  that topic in ntfy. **Send test** checks it. Tapping an alert opens the fare in
+  Google Flights. Anyone who knows a topic name can read it, so keep it
+  hard to guess, or use a full `https://` link to your own ntfy server.
 - **Refresh now:** checks every combination immediately instead of waiting for
   the schedule.
 
@@ -225,7 +285,8 @@ build refuses to run while the app is open, because it can't replace a running
 file.
 
 If every search starts failing, Google has probably changed its site. Update the
-search library and rebuild.
+search library and rebuild, then publish a new release so friends get the fix
+(see [Sharing with friends](#sharing-with-friends)).
 
 Windows:
 
@@ -279,6 +340,7 @@ the app shows its window instead, so it is never running invisibly.
 ```
 app.py                  entry point: window, tray, single-instance check, --browser mode
 requirements.txt        Python libraries
+flight_tracker.spec     PyInstaller recipe for both platforms
 build_windows.bat       packages Flight Tracker.exe with PyInstaller
 build_mac.sh            packages Flight Tracker.app with PyInstaller
 run_from_source.bat     run without packaging (Windows)
@@ -290,13 +352,24 @@ tracker/
   api.py                functions the interface calls, with input checks
   tray.py               tray / menu bar icon
   startup.py            start at sign-in (Windows registry, macOS LaunchAgent)
-  notify.py             desktop notifications
+  notify.py             desktop and phone (ntfy) notifications
+  airports.py           airport and metro-area lookup
+  updates.py            "new version available" check against GitHub Releases
   paths.py              where data and bundled files live
 ui/
   index.html, style.css, app.js   the interface
+  airports.json         airport list for search (built by scripts/build_airports.py)
+scripts/
+  build_airports.py     rebuilds ui/airports.json from OurAirports data
+tests/
+  test_tracker.py       route checks, grid, multi-airport results, alerts, migration
+.github/workflows/
+  tests.yml             runs the tests on every push
+  release.yml           builds both apps and publishes a release for a v* tag
 assets/
   icon.png, icon.ico, icon.icns   app icons
 docs/
+  INSTALL.md            install guide for friends (also the release page text)
   screenshot.png
 ```
 
@@ -309,10 +382,20 @@ docs/
 - **Environment variables:** `FLIGHT_TRACKER_MOCK=1` uses made-up prices;
   `FLIGHT_TRACKER_DB=<path>` uses a different database file.
 - **Changing the price source:** `tracker/search.py` exposes one function,
-  `search_cell(origin, dest, dep, nights, proxy)`, which returns a dict with the
-  cheapest price, cheapest nonstop price, airlines and stops, or raises
-  `Blocked`. Any other source (a paid API, for example) only needs to provide
-  the same function.
+  `search_cell(origin, dest, dep, nights, proxy, adults, children, cabin)`, which
+  prices one airport pair and returns a dict with the cheapest price, cheapest
+  nonstop price, airlines and stops, or raises `Blocked`. Any other source (a
+  paid API, for example) only needs to provide the same function. The
+  scheduler merges metro-area pairs with `combine_results`.
+- **Tests:** `pip install pytest`, then `python -m pytest tests`. They need only
+  the standard library, use temporary databases, and never contact Google.
+- **Airport list:** `python scripts/build_airports.py` downloads the latest
+  [OurAirports](https://ourairports.com/data/) data (public domain) and rewrites
+  `ui/airports.json`. Metro areas are listed at the top of that script. Airports
+  are stored under the code Google Flights uses, and old codes still work: Palm
+  Beach is DJT, and typing PBI finds it.
+- **Database changes:** new columns go in `MIGRATIONS` in `tracker/db.py`, so
+  existing databases are upgraded when the app starts.
 - **Line endings:** `.gitattributes` keeps `.bat` files with Windows line
   endings and `.sh` files with Unix line endings. If you edit them, don't let
   your editor convert them, or they may stop running.

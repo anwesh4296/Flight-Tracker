@@ -56,6 +56,9 @@ const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 
 const md = (d) => `${MON[d.getMonth()]} ${d.getDate()}`;
 const dmd = (d) => `${DOW[d.getDay()]}, ${md(d)}`;
 const money = (n) => (n == null ? "" : "$" + Number(n).toLocaleString("en-US"));
+const slash = (codes) => codes.split(",").join("/");
+// Sidebar shows "JFK+2" for a metro side so the name fits.
+const shortCodes = (codes) => { const c = codes.split(","); return c.length > 1 ? `${c[0]}+${c.length - 1}` : c[0]; };
 const listJoin = (a) => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " or " + a[a.length - 1];
 
 function ago(ts) {
@@ -101,10 +104,12 @@ async function loadRoutes() {
     const b = el("button", "route-item" + (r.active && !r.expired ? "" : " off"));
     b.setAttribute("aria-current", String(r.id === state.routeId));
     const codes = el("span", "codes");
-    codes.append(r.origin, el("span", "arrow", "→"), r.dest);
+    codes.append(shortCodes(r.origin), el("span", "arrow", "→"), shortCodes(r.dest));
+    b.title = `${r.origin_name} to ${r.dest_name}`;
     const best = el("span", "best", r.best ? money(r.best) : "");
     const f = parseDate(r.first_dep), l = parseDate(r.last_dep);
     let sub = `${md(f)} to ${md(l)}`;
+    if (r.weekdays) sub += `, ${daysText(r.weekdays)}`;
     if (r.expired) sub += ", dates passed";
     else if (!r.active) sub += ", paused";
     else if (r.priced < r.cells) sub += `, ${r.priced} of ${r.cells} priced`;
@@ -141,10 +146,12 @@ function renderHeader() {
   const { route } = state.grid;
   const meta = state.routes.find((r) => r.id === route.id) || {};
   const h = $("rtCodes");
-  h.replaceChildren(route.origin, el("span", "arrow", "→"), route.dest);
+  h.replaceChildren(slash(route.origin), el("span", "arrow", "→"), slash(route.dest));
   const lens = state.grid.lengths;
+  const days = route.weekdays ? ` on ${daysText(route.weekdays)}` : "";
   $("rtWindow").textContent =
-    `Leaving ${md(parseDate(route.first_dep))} to ${md(parseDate(route.last_dep))}, ` +
+    `${meta.origin_name || ""} to ${meta.dest_name || ""}, ${travelersText(route)}. ` +
+    `Leaving ${md(parseDate(route.first_dep))} to ${md(parseDate(route.last_dep))}${days}, ` +
     `staying ${listJoin(lens.map(String))} nights. Checked every ${route.refresh_hours} hours.`;
 
   const stats = $("stats");
@@ -158,6 +165,7 @@ function renderHeader() {
   };
   add("Lowest fare", meta.best ? money(meta.best) : "Not yet");
   add("Lowest nonstop", meta.best_nonstop ? money(meta.best_nonstop) : "Not yet");
+  if (meta.best_ever && meta.best_ever < (meta.best || Infinity)) add("Lowest ever seen", money(meta.best_ever));
   add("Combinations priced", `${meta.priced ?? 0} of ${meta.cells ?? 0}`);
   add("Last full check", ago(route.last_refresh_at));
   if (route.target_price) add("Alert at", money(route.target_price), route.alert_nonstop ? "nonstop" : "");
@@ -225,6 +233,8 @@ function renderGrid(working) {
           label += money(v) + ".";
         }
         if (v === lo) { b.classList.add("lowest"); label += " Lowest fare in the grid."; }
+        const d2 = deal(c);
+        if (d2) label += ` ${d2.badge}.`;
       } else {
         b.classList.add("none");
         let txt = "waiting";
@@ -257,6 +267,21 @@ function selectCell(key) {
   renderDetail();
 }
 
+/* ---------------- deal context ---------------- */
+// How the current price compares with every earlier check of the same square.
+function deal(c) {
+  const ns = state.metric === "nonstop";
+  const v = ns ? c.nonstop : c.cheapest;
+  const low = ns ? c.ns_low : c.low, avg = ns ? c.ns_avg : c.avg;
+  if (v == null || !avg || (c.checks || 0) < 3) return null;
+  const pct = Math.round((100 * (v - avg)) / avg);
+  const text = `Lowest seen ${money(low)}, average ${money(avg)} over ${c.checks} checks.`;
+  if (v <= low && v < avg) return { tone: "good", badge: "Lowest price seen yet", text };
+  if (pct <= -5) return { tone: "good", badge: `${-pct}% below average`, text };
+  if (pct >= 5) return { tone: "bad", badge: `${pct}% above average`, text };
+  return { tone: "flat", badge: "About average", text };
+}
+
 /* ---------------- detail panel ---------------- */
 async function renderDetail() {
   const box = $("detail");
@@ -285,7 +310,9 @@ async function renderDetail() {
   const c = state.grid.cells[state.selected];
   const d = parseDate(dep), back = addDays(d, Number(n));
   box.append(el("h2", null, `${dmd(d)} to ${dmd(back)}`));
-  box.append(el("p", "sub", `${route.origin} to ${route.dest}, ${n} nights, round trip for one adult`));
+  const party = Number(route.adults || 1) + Number(route.children || 0);
+  box.append(el("p", "sub", `${slash(route.origin)} to ${slash(route.dest)}, ${n} nights, round trip, ` +
+    `${travelersText(route)}${party > 1 ? ". Prices are totals for everyone" : ""}`));
 
   const fare = (k, v, a) => {
     const f = el("div", "fare");
@@ -297,8 +324,15 @@ async function renderDetail() {
   } else {
     const stops = c.cheapest_stops == null ? ""
       : c.cheapest_stops ? `, ${c.cheapest_stops} stop${c.cheapest_stops > 1 ? "s" : ""}` : ", nonstop";
-    fare("Cheapest", c.cheapest, (c.cheapest_airlines || "") + stops);
-    fare("Cheapest nonstop", c.nonstop, c.nonstop_airlines || "No nonstop found");
+    const via = (r) => (r ? ` · ${r.replace("-", " to ")}` : "");
+    fare("Cheapest", c.cheapest, (c.cheapest_airlines || "") + stops + via(c.cheapest_route));
+    fare("Cheapest nonstop", c.nonstop, c.nonstop ? (c.nonstop_airlines || "") + via(c.nonstop_route) : "No nonstop found");
+    const d2 = deal(c);
+    if (d2) {
+      const box2 = el("div", "deal");
+      box2.append(el("span", `badge ${d2.tone}`, d2.badge), el("p", null, d2.text));
+      box.append(box2);
+    }
     box.append(el("p", "muted", `Checked ${ago(c.checked_at)}`));
 
     const hist = await api.get_history(route.id, dep, Number(n));
@@ -397,6 +431,9 @@ async function pollStatus() {
     text.textContent = s.message || "Up to date";
     prog.hidden = true;
   }
+  const up = $("updateBtn");
+  up.hidden = !s.update;
+  if (s.update) { up.textContent = `Version ${s.update} is available`; up.dataset.url = s.update_url; }
   $("pauseBtn").textContent = s.paused ? "Resume searches" : "Pause searches";
   $("pauseBtn").dataset.paused = s.paused ? "1" : "";
 
@@ -442,10 +479,283 @@ function renderAlerts(list) {
   }
 }
 
+/* ---------------- airports ---------------- */
+// The list comes from tracker/airports.py (ui/airports.json, built by
+// scripts/build_airports.py from OurAirports data).
+const AP = { list: [], byCode: new Map(), alias: new Map(), metros: [], states: {}, loaded: null };
+
+const fold = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const words = (s) => fold(s).split(/[^a-z0-9]+/).filter(Boolean);
+
+function loadAirports() {
+  if (!AP.loaded) {
+    AP.loaded = api.get_airports().then((raw) => {
+      if (!raw) return;
+      AP.states = raw.states || {};
+      for (const [code, name, city, region, us, size, aliases] of raw.airports) {
+        const stateName = us && AP.states[region] ? AP.states[region] : "";
+        const a = {
+          code, name, city, region, us: !!us, size, aliases,
+          where: [city, region].filter(Boolean).join(", "),
+          cityF: fold(city), nameW: words(name), cityW: words(city),
+          regionF: fold(region), stateF: fold(stateName),
+        };
+        AP.list.push(a);
+        AP.byCode.set(code, a);
+        for (const x of aliases) if (!AP.alias.has(x)) AP.alias.set(x, code);
+      }
+      AP.metros = (raw.metros || []).map((m) => ({
+        ...m, nameF: fold(m.name), nameW: words(m.name), akaF: m.aka.map(fold),
+      }));
+    }).catch(() => { AP.loaded = null; });
+  }
+  return AP.loaded;
+}
+
+const apResolve = (code) => {
+  code = String(code || "").toUpperCase();
+  return AP.byCode.has(code) ? code : AP.alias.get(code) || null;
+};
+
+// "orl", "new york", "MCO", "florida", "o'hare", "san jose ca"
+function searchAirports(query, exclude = new Set(), limit = 8) {
+  const q = fold(query).trim();
+  if (!q) return [];
+  const qw = words(q);
+  const up = q.toUpperCase();
+  const prefixAll = (tokens, hay) => tokens.every((t) => hay.some((w) => w.startsWith(t)));
+  const out = [];
+
+  for (const m of AP.metros) {
+    let s = 0;
+    if (m.akaF.includes(q)) s = 950;
+    else if (m.nameF.startsWith(q)) s = 900;
+    else if (m.akaF.some((a) => a.startsWith(q)) && q.length >= 2) s = 820;
+    else if (qw.length && prefixAll(qw, m.nameW)) s = 780;
+    if (s && !m.codes.every((c) => exclude.has(c))) out.push({ kind: "metro", item: m, score: s });
+  }
+
+  for (const a of AP.list) {
+    if (exclude.has(a.code)) continue;
+    let s = 0;
+    if (up.length === 3 && a.code === up) s = 1000;
+    else if (up.length === 3 && a.aliases.includes(up)) s = 980;
+    else if (a.cityF === q) s = 700;
+    else if (a.cityF.startsWith(q)) s = 640;
+    else if (up.length <= 3 && /^[A-Z]+$/.test(up) && a.code.startsWith(up)) s = 600;
+    else if (qw.length && prefixAll(qw, [...a.cityW, ...a.nameW])) s = 480;
+    else if (qw.length > 1 && prefixAll(qw, [...a.cityW, ...a.nameW, a.regionF, ...words(a.stateF)])) s = 420;
+    else if (q.length >= 4 && a.stateF.startsWith(q)) s = 300;
+    else if (q.length === 2 && a.us && a.regionF === q) s = 300;
+    else if (q.length >= 4 && a.regionF.startsWith(q)) s = 250;
+    if (!s) continue;
+    s += (a.us ? 60 : 0) + (2 - a.size) * 25;
+    out.push({ kind: "airport", item: a, score: s });
+  }
+  out.sort((x, y) => y.score - x.score || fold(x.item.code || x.item.name).localeCompare(fold(y.item.code || y.item.name)));
+  return out.slice(0, limit);
+}
+
+// Readable name for a list of codes: a metro area, or the city.
+function placeName(codes) {
+  if (codes.length > 1) {
+    const m = AP.metros.find((m) => m.codes.length === codes.length && m.codes.every((c) => codes.includes(c)));
+    if (m) return m.name;
+  }
+  const cities = [];
+  for (const c of codes) {
+    const a = AP.byCode.get(c);
+    const t = a ? a.where : c;
+    if (!cities.includes(t)) cities.push(t);
+  }
+  return cities.join(" / ");
+}
+
+const MAX_PER_SIDE = 5;
+
+class AirportPicker {
+  constructor(root) {
+    this.root = root;
+    this.box = root.querySelector(".ap-box");
+    this.chips = root.querySelector(".ap-chips");
+    this.input = root.querySelector(".ap-input");
+    this.list = root.querySelector(".ap-list");
+    this.hint = root.querySelector(".ap-hint");
+    this.hidden = root.querySelector('input[type="hidden"]');
+    this.codes = [];
+    this.results = [];
+    this.active = -1;
+    this.disabled = false;
+    this.onchange = () => {};
+
+    this.box.addEventListener("mousedown", (e) => {
+      if (e.target === this.box || e.target === this.chips) { e.preventDefault(); this.input.focus(); }
+    });
+    this.input.addEventListener("input", () => this.search());
+    this.input.addEventListener("focus", () => { if (this.input.value) this.search(); });
+    this.input.addEventListener("blur", () => setTimeout(() => this.commitTyped(true), 120));
+    this.input.addEventListener("keydown", (e) => this.key(e));
+    this.list.addEventListener("mousedown", (e) => {
+      const li = e.target.closest("li[data-i]");
+      if (!li) return;
+      e.preventDefault();
+      this.choose(Number(li.dataset.i));
+    });
+  }
+
+  set(codes, disabled = false) {
+    this.codes = [...codes];
+    this.disabled = disabled;
+    this.input.value = "";
+    this.input.disabled = disabled;
+    this.input.hidden = disabled;
+    this.box.classList.toggle("disabled", disabled);
+    this.close();
+    this.render();
+  }
+
+  render() {
+    this.chips.replaceChildren();
+    for (const c of this.codes) {
+      const a = AP.byCode.get(c);
+      const chip = el("span", "chip", c);
+      if (a) chip.title = `${a.name}, ${a.where}`;
+      if (!this.disabled) {
+        const x = el("button", null, "×");
+        x.type = "button";
+        x.setAttribute("aria-label", `Remove ${c}`);
+        x.addEventListener("click", () => this.remove(c));
+        chip.append(x);
+      }
+      this.chips.append(chip);
+    }
+    this.hidden.value = this.codes.join(",");
+    this.input.placeholder = this.codes.length ? (this.codes.length < MAX_PER_SIDE ? "Add another airport" : "") : "City, airport or code";
+    if (!this.codes.length) this.hint.textContent = "";
+    else if (this.codes.length === 1) {
+      const a = AP.byCode.get(this.codes[0]);
+      this.hint.textContent = a ? `${a.name}, ${a.where}` : "";
+    } else {
+      this.hint.textContent = `${placeName(this.codes)}: tracks the cheapest of ${this.codes.length} airports`;
+    }
+    this.onchange();
+  }
+
+  add(codes) {
+    let full = false;
+    for (const c of codes) {
+      if (this.codes.includes(c)) continue;
+      if (this.codes.length >= MAX_PER_SIDE) { full = true; break; }
+      this.codes.push(c);
+    }
+    this.input.value = "";
+    this.close();
+    this.render();
+    if (full) this.hint.textContent = `At most ${MAX_PER_SIDE} airports on each side.`;
+  }
+
+  remove(code) {
+    this.codes = this.codes.filter((c) => c !== code);
+    this.render();
+    this.input.focus();
+  }
+
+  search() {
+    const q = this.input.value;
+    this.results = searchAirports(q, new Set(this.codes));
+    this.active = this.results.length ? 0 : -1;
+    this.list.replaceChildren();
+    if (!q.trim()) { this.close(); return; }
+    if (!this.results.length) {
+      const li = el("li", "empty", AP.list.length ? "No airports match. Try a city or airport name." : "Loading airports…");
+      this.list.append(li);
+    }
+    this.results.forEach((r, i) => {
+      const li = el("li", r.kind === "metro" ? "metro" : "");
+      li.id = `${this.list.id}-${i}`;
+      li.dataset.i = i;
+      li.setAttribute("role", "option");
+      if (r.kind === "metro") {
+        li.append(el("span", "c", "All"), el("span", "n", r.item.name),
+          el("span", "w", `${r.item.codes.length} airports: ${r.item.codes.join(", ")}`));
+      } else {
+        const a = r.item;
+        const alias = a.aliases.includes(q.trim().toUpperCase()) ? ` (also ${q.trim().toUpperCase()})` : "";
+        li.append(el("span", "c", a.code), el("span", "n", a.name + alias), el("span", "w", a.where));
+      }
+      this.list.append(li);
+    });
+    this.list.hidden = false;
+    this.input.setAttribute("aria-expanded", "true");
+    this.highlight();
+  }
+
+  highlight() {
+    [...this.list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === this.active)));
+    const cur = this.list.children[this.active];
+    if (cur && cur.id) {
+      this.input.setAttribute("aria-activedescendant", cur.id);
+      cur.scrollIntoView({ block: "nearest" });
+    } else this.input.removeAttribute("aria-activedescendant");
+  }
+
+  close() {
+    this.list.hidden = true;
+    this.input.setAttribute("aria-expanded", "false");
+    this.input.removeAttribute("aria-activedescendant");
+  }
+
+  choose(i) {
+    const r = this.results[i];
+    if (!r) return;
+    this.add(r.kind === "metro" ? r.item.codes : [r.item.code]);
+    this.input.focus();
+  }
+
+  // A typed code like "mco" counts as picked when the box loses focus or on Enter.
+  commitTyped(onBlur) {
+    const code = apResolve(this.input.value.trim());
+    if (code) { this.add([code]); return true; }
+    if (onBlur) this.close();
+    return false;
+  }
+
+  key(e) {
+    const open = !this.list.hidden;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (!open) { this.search(); e.preventDefault(); return; }
+      const n = this.results.length;
+      if (!n) return;
+      this.active = (this.active + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      this.highlight();
+      e.preventDefault();
+    } else if (e.key === "Enter") {
+      if (open && this.active >= 0) { e.preventDefault(); this.choose(this.active); }
+      else if (this.input.value.trim()) { e.preventDefault(); this.commitTyped(false); }
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.close();
+    } else if (e.key === "," || e.key === "Tab") {
+      if (this.input.value.trim() && open && this.active >= 0) {
+        e.preventDefault();
+        this.choose(this.active);
+      }
+    } else if (e.key === "Backspace" && !this.input.value && this.codes.length) {
+      this.remove(this.codes[this.codes.length - 1]);
+    }
+  }
+}
+
 /* ---------------- route dialog ---------------- */
 const routeDialog = $("routeDialog");
 const routeForm = $("routeForm");
 let editingId = null;
+const pickers = {
+  origin: new AirportPicker(document.querySelector('.ap[data-field="origin"]')),
+  dest: new AirportPicker(document.querySelector('.ap[data-field="dest"]')),
+};
+pickers.origin.onchange = pickers.dest.onchange = () => updateEstimate();
 
 function isoDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -458,11 +768,18 @@ function openRouteDialog(route) {
   $("routeDialogTitle").textContent = route ? "Edit route" : "Add a route";
   $("routeSubmit").textContent = route ? "Save changes" : "Start tracking";
   $("deleteRouteBtn").hidden = !route;
-  routeForm.origin.disabled = routeForm.dest.disabled = !!route;
+  $("lockedNote").hidden = !route;
+  for (const n of ["adults", "children", "cabin"]) routeForm[n].disabled = !!route;
+  pickers.origin.set(route ? route.origin.split(",") : [], !!route);
+  pickers.dest.set(route ? route.dest.split(",") : [], !!route);
+  loadAirports().then(() => { pickers.origin.render(); pickers.dest.render(); });
   const today = new Date();
+  const days = route && route.weekdays ? route.weekdays.split(",") : null;
+  routeForm.querySelectorAll('input[name="weekdays"]').forEach((c) => (c.checked = !days || days.includes(c.value)));
   if (route) {
-    routeForm.origin.value = route.origin;
-    routeForm.dest.value = route.dest;
+    routeForm.adults.value = String(route.adults || 1);
+    routeForm.children.value = String(route.children || 0);
+    routeForm.cabin.value = route.cabin || "economy";
     routeForm.first_dep.value = route.first_dep;
     routeForm.last_dep.value = route.last_dep;
     routeForm.lengths.value = route.lengths.split(",").join(", ");
@@ -477,27 +794,66 @@ function openRouteDialog(route) {
   routeForm.first_dep.min = routeForm.last_dep.min = isoDate(today);
   updateEstimate();
   routeDialog.showModal();
-  (route ? routeForm.first_dep : routeForm.origin).focus();
+  (route ? routeForm.first_dep : pickers.origin.input).focus();
+}
+
+const pyWeekday = (d) => (d.getDay() + 6) % 7;      // Mon=0, like Python
+const checkedDays = () =>
+  [...routeForm.querySelectorAll('input[name="weekdays"]:checked')].map((c) => Number(c.value));
+
+function travelersText(r) {
+  const a = Number(r.adults || 1), c = Number(r.children || 0);
+  let t = `${a} adult${a > 1 ? "s" : ""}`;
+  if (c) t += `, ${c} child${c > 1 ? "ren" : ""}`;
+  const cab = { "premium-economy": "premium economy", business: "business", first: "first class" }[r.cabin];
+  return cab ? `${t}, ${cab}` : t;
+}
+
+function daysText(weekdays) {
+  if (!weekdays) return "";
+  const names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  return weekdays.split(",").map((d) => names[Number(d)]).join("/");
 }
 
 function updateEstimate() {
+  const out = $("estimate");
   const f = routeForm.first_dep.value, l = routeForm.last_dep.value;
   const lens = routeForm.lengths.value.split(/[,\s]+/).filter(Boolean);
-  if (!f || !l || !lens.length) { $("estimate").textContent = ""; return; }
-  const days = Math.round((parseDate(l) - parseDate(f)) / 86400000) + 1;
-  if (days < 1) { $("estimate").textContent = ""; return; }
+  if (!f || !l || !lens.length) { out.textContent = ""; return; }
+  const want = new Set(checkedDays());
+  let days = 0;
+  for (let d = parseDate(f); d <= parseDate(l); d = addDays(d, 1)) if (!want.size || want.has(pyWeekday(d))) days++;
+  if (days < 1) { out.textContent = "No dates in that window fall on the days you picked."; return; }
   const cells = days * lens.length;
+  const pairs = Math.max(1, pickers.origin.codes.length) * Math.max(1, pickers.dest.codes.length);
+  const searches = cells * pairs;
   const delay = Number(state.settings?.delay_seconds || 10);
-  const mins = Math.max(1, Math.round((cells * (delay + 3)) / 60));
-  $("estimate").textContent = `${cells} combinations to check, about ${mins} minutes per full refresh.`;
+  const mins = Math.max(1, Math.round((searches * (delay + 3)) / 60));
+  out.textContent = pairs > 1
+    ? `${cells} combinations × ${pairs} airport pairs = ${searches} searches, about ${mins} minutes per full refresh.`
+    : `${cells} combinations to check, about ${mins} minutes per full refresh.`;
+  $("targetLabel").textContent =
+    Number(routeForm.adults.value) + Number(routeForm.children.value) > 1
+      ? "Alert at or below, total for everyone ($)" : "Alert me at or below ($)";
 }
-["first_dep", "last_dep", "lengths"].forEach((n) => routeForm[n].addEventListener("input", updateEstimate));
+["first_dep", "last_dep", "lengths", "adults", "children"].forEach((n) => routeForm[n].addEventListener("input", updateEstimate));
+routeForm.querySelectorAll('input[name="weekdays"]').forEach((c) => c.addEventListener("change", updateEstimate));
+routeDialog.addEventListener("cancel", (e) => {
+  // Escape closes an open airport list first, not the whole dialog.
+  if (Object.values(pickers).some((p) => !p.list.hidden)) {
+    e.preventDefault();
+    Object.values(pickers).forEach((p) => p.close());
+  }
+});
 
 routeForm.addEventListener("submit", async (e) => {
   e.preventDefault();
+  // A code typed but not picked from the list still counts.
+  Object.values(pickers).forEach((p) => p.input.value.trim() && p.commitTyped(false));
   const data = Object.fromEntries(new FormData(routeForm));
   data.alert_nonstop = routeForm.alert_nonstop.checked;
-  if (editingId) { data.origin = routeForm.origin.value; data.dest = routeForm.dest.value; }
+  data.weekdays = checkedDays();
+  if (!data.weekdays.length) { $("routeError").textContent = "Pick at least one day to leave on."; return; }
   try {
     if (editingId) {
       await api.update_route(editingId, data);
@@ -517,7 +873,7 @@ routeForm.addEventListener("submit", async (e) => {
 
 $("deleteRouteBtn").addEventListener("click", async () => {
   const r = state.routes.find((x) => x.id === editingId);
-  if (!confirm(`Delete ${r.origin} to ${r.dest} and all of its price history?`)) return;
+  if (!confirm(`Delete ${slash(r.origin)} to ${slash(r.dest)} and all of its price history?`)) return;
   await api.delete_route(editingId);
   routeDialog.close();
   state.routeId = null;
@@ -535,6 +891,10 @@ async function openSettings() {
   settingsForm.block_backoff_minutes.value = s.block_backoff_minutes;
   settingsForm.proxy.value = s.proxy || "";
   settingsForm.desktop_notifications.checked = s.desktop_notifications === "1";
+  settingsForm.ntfy_topic.value = s.ntfy_topic || "";
+  settingsForm.check_updates.checked = s.check_updates !== "0";
+  $("updatesRow").hidden = !s.updates_supported;
+  $("versionText").textContent = `Version ${s.version}`;
   settingsForm.keep_in_tray.checked = s.keep_in_tray !== "0";
   settingsForm.start_with_windows.checked = !!s.start_with_windows;
   $("startupRow").hidden = !s.startup_supported;
@@ -551,11 +911,30 @@ settingsForm.addEventListener("submit", async (e) => {
   data.desktop_notifications = settingsForm.desktop_notifications.checked;
   data.keep_in_tray = settingsForm.keep_in_tray.checked;
   data.start_with_windows = settingsForm.start_with_windows.checked;
+  data.check_updates = settingsForm.check_updates.checked;
   try {
     await api.save_settings(data);
     state.settings = await api.get_settings();
     settingsDialog.close();
     toast("Settings saved.");
+  } catch (err) {
+    $("settingsError").textContent = err.message;
+  }
+});
+
+$("ntfySuggestBtn").addEventListener("click", () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  const tail = [...bytes].map((b) => "abcdefghjkmnpqrstuvwxyz23456789"[b % 31]).join("");
+  settingsForm.ntfy_topic.value = `flights-${tail}`;
+  settingsForm.ntfy_topic.focus();
+});
+$("ntfyTestBtn").addEventListener("click", async () => {
+  const topic = settingsForm.ntfy_topic.value.trim();
+  $("settingsError").textContent = "";
+  if (!topic) { $("settingsError").textContent = "Enter a topic name first."; return; }
+  try {
+    await api.send_test_alert(topic);
+    toast("Test alert sent. It should appear on your phone in a few seconds.");
   } catch (err) {
     $("settingsError").textContent = err.message;
   }
@@ -572,6 +951,8 @@ $("refreshBtn").addEventListener("click", async () => {
   toast("Checking every combination now. Prices update as they come in.");
 });
 $("settingsBtn").addEventListener("click", openSettings);
+$("updateBtn").addEventListener("click", (e) =>
+  api.open_url(e.currentTarget.dataset.url).catch((err) => toast(err.message)));
 $("pauseBtn").addEventListener("click", async () => {
   await api.set_paused(!$("pauseBtn").dataset.paused);
   pollStatus();
@@ -599,6 +980,7 @@ document.addEventListener("keydown", (e) => {
   for (let attempt = 1; ; attempt++) {
     try {
       state.settings = await api.get_settings();
+      loadAirports();
       await loadRoutes();
       break;
     } catch (e) {

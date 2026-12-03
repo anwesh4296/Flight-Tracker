@@ -12,9 +12,10 @@ import threading
 from collections import deque
 from datetime import date, datetime, timedelta
 
-from .db import DB, cells_for_route, now_iso
-from .notify import desktop_notify
-from .search import Blocked, search_cell
+from . import airports
+from .db import DB, cells_for_route, now_iso, route_pairs
+from .notify import desktop_notify, phone_notify
+from .search import Blocked, combine_results, search_cell
 
 log = logging.getLogger(__name__)
 
@@ -128,7 +129,7 @@ class Refresher:
 
     def _refresh_route(self, route, manual=False):
         rid = route["id"]
-        label = f"{route['origin']} to {route['dest']}"
+        label = route_label(route)
         cells = cells_for_route(route)
         if not manual:
             # Resume an interrupted pass: skip cells checked recently.
@@ -141,6 +142,11 @@ class Refresher:
         delay = float(settings.get("delay_seconds", 10))
         backoff = float(settings.get("block_backoff_minutes", 45))
         proxy = settings.get("proxy") or None
+        pairs = route_pairs(route)
+        opts = {"adults": int(route.get("adults") or 1),
+                "children": int(route.get("children") or 0),
+                "cabin": route.get("cabin") or "economy"}
+        pause = lambda: self._sleep(max(2.0, random.uniform(0.6, 1.4) * delay))
 
         self.current = {"route_id": rid, "label": label, "done": 0, "total": len(cells), "cell": None}
         self.last_message = f"Refreshing {label}"
@@ -152,32 +158,40 @@ class Refresher:
             if not self.db.get_route(rid):        # deleted mid-refresh
                 break
             self.current["cell"] = f"{dep} +{nights}n"
-            try:
-                result = search_cell(route["origin"], route["dest"], dep, nights, proxy=proxy)
+            found, error = [], None
+            for j, (o, d) in enumerate(pairs):
+                if j and not pause():
+                    return
+                try:
+                    found.append(((o, d), search_cell(o, d, dep, nights, proxy=proxy, **opts)))
+                except Blocked as e:
+                    self.db.add_check(rid, dep, nights, {"status": "blocked"})
+                    self.blocked_until = datetime.now() + timedelta(minutes=backoff)
+                    msg = (f"Google is limiting requests. Pausing searches until "
+                           f"{self.blocked_until:%I:%M %p}.")
+                    self.last_message = msg
+                    self.db.add_notification(rid, msg)
+                    log.warning("Blocked: %s", e)
+                    self.current = None
+                    return
+                except Exception as e:
+                    error = e
+                    log.warning("Search error %s-%s %s+%s: %s", o, d, dep, nights, e)
+
+            result = combine_results(found) if found else None
+            if result:
                 errors_in_a_row = 0
-            except Blocked as e:
-                self.db.add_check(rid, dep, nights, {"status": "blocked"})
-                self.blocked_until = datetime.now() + timedelta(minutes=backoff)
-                msg = (f"Google is limiting requests. Pausing searches until "
-                       f"{self.blocked_until:%I:%M %p}.")
-                self.last_message = msg
-                self.db.add_notification(rid, msg)
-                log.warning("Blocked: %s", e)
-                self.current = None
-                return
-            except Exception as e:
+            else:
                 errors_in_a_row += 1
                 self.db.add_check(rid, dep, nights, {"status": "error"})
-                log.warning("Search error %s %s+%s: %s", label, dep, nights, e)
                 if errors_in_a_row >= MAX_CONSECUTIVE_ERRORS:
-                    msg = (f"Searches for {label} keep failing ({type(e).__name__}). "
+                    msg = (f"Searches for {label} keep failing ({type(error).__name__}). "
                            "Google may have changed its site; try updating faster-flights.")
                     self.last_message = msg
                     self.db.add_notification(rid, msg)
                     self.db.update_route(rid, last_refresh_at=now_iso())
                     self.current = None
                     return
-                result = None
 
             if result:
                 self.db.add_check(rid, dep, nights, result)
@@ -186,7 +200,7 @@ class Refresher:
 
             self.current["done"] = i + 1
             if i < len(cells) - 1:
-                if not self._sleep(max(2.0, random.uniform(0.6, 1.4) * delay)):
+                if not pause():
                     return
 
         else:
@@ -205,12 +219,30 @@ class Refresher:
         if last and price >= last["price"]:
             return       # already told the user about this price or a lower one
         d = date.fromisoformat(dep)
-        airlines = result["nonstop_airlines"] if route["alert_nonstop"] else result["cheapest_airlines"]
-        kind = "nonstop round trip" if route["alert_nonstop"] else "round trip"
-        msg = (f"{route['origin']} to {route['dest']}: ${price} {kind}, "
-               f"leaving {d:%a %b} {d.day}, {nights} nights ({airlines}). "
+        ns = bool(route["alert_nonstop"])
+        airlines = result["nonstop_airlines"] if ns else result["cheapest_airlines"]
+        pair = result.get("nonstop_route" if ns else "cheapest_route")
+        via = f", {pair.replace('-', ' to ')}" if pair else ""
+        kind = "nonstop round trip" if ns else "round trip"
+        msg = (f"{route_label(route)}: ${price} {kind}, "
+               f"leaving {d:%a %b} {d.day}, {nights} nights ({airlines}{via}). "
                f"Your target is ${route['target_price']}.")
         self.db.record_alert(rid, dep, nights, price)
         self.db.add_notification(rid, msg)
-        if self.db.get_settings().get("desktop_notifications", "1") == "1":
+        settings = self.db.get_settings()
+        if settings.get("desktop_notifications", "1") == "1":
             desktop_notify("Flight price drop", msg)
+        if settings.get("ntfy_topic"):
+            try:
+                phone_notify(settings["ntfy_topic"], "Flight price drop", msg,
+                             result.get("search_url"))
+            except Exception as e:
+                log.warning("Phone alert failed: %s", e)
+
+
+def route_label(route) -> str:
+    """"AUS to MCO", or "New York area to MCO" for a metro route."""
+    def side(codes):
+        codes = codes.split(",")
+        return codes[0] if len(codes) == 1 else airports.place(codes)
+    return f"{side(route['origin'])} to {side(route['dest'])}"

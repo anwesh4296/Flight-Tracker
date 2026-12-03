@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS routes (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    origin          TEXT NOT NULL,
+    origin          TEXT NOT NULL,          -- "AUS", or "JFK,LGA,EWR" for a metro area
     dest            TEXT NOT NULL,
     first_dep       TEXT NOT NULL,          -- YYYY-MM-DD
     last_dep        TEXT NOT NULL,          -- YYYY-MM-DD
@@ -17,7 +17,11 @@ CREATE TABLE IF NOT EXISTS routes (
     alert_nonstop   INTEGER NOT NULL DEFAULT 0, -- 1 = alert on nonstop price only
     active          INTEGER NOT NULL DEFAULT 1,
     created_at      TEXT NOT NULL,
-    last_refresh_at TEXT
+    last_refresh_at TEXT,
+    adults          INTEGER NOT NULL DEFAULT 1,
+    children        INTEGER NOT NULL DEFAULT 0,
+    cabin           TEXT NOT NULL DEFAULT 'economy',
+    weekdays        TEXT NOT NULL DEFAULT '' -- departure days, "0,4,5" (Mon=0); empty = every day
 );
 
 CREATE TABLE IF NOT EXISTS checks (
@@ -33,7 +37,9 @@ CREATE TABLE IF NOT EXISTS checks (
     nonstop          INTEGER,
     nonstop_airlines TEXT,
     offers           INTEGER,
-    search_url       TEXT
+    search_url       TEXT,
+    cheapest_route   TEXT,                  -- "LGA-MCO" when the route has several airports
+    nonstop_route    TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_checks_cell ON checks(route_id, dep, nights, checked_at);
 
@@ -65,6 +71,22 @@ DEFAULT_SETTINGS = {
     "block_backoff_minutes": "45",
     "desktop_notifications": "1",
     "keep_in_tray": "1",        # closing the window keeps checks running in the tray
+    "ntfy_topic": "",           # phone alerts through ntfy.sh; empty = off
+    "check_updates": "1",       # look for new releases on GitHub
+}
+
+# Columns added after the first release. Older databases get them on startup.
+MIGRATIONS = {
+    "routes": {
+        "adults": "INTEGER NOT NULL DEFAULT 1",
+        "children": "INTEGER NOT NULL DEFAULT 0",
+        "cabin": "TEXT NOT NULL DEFAULT 'economy'",
+        "weekdays": "TEXT NOT NULL DEFAULT ''",
+    },
+    "checks": {
+        "cheapest_route": "TEXT",
+        "nonstop_route": "TEXT",
+    },
 }
 
 
@@ -81,6 +103,11 @@ class DB:
             self.conn.execute("PRAGMA foreign_keys = ON")
             self.conn.execute("PRAGMA journal_mode = WAL")
             self.conn.executescript(SCHEMA)
+            for table, cols in MIGRATIONS.items():
+                have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+                for col, decl in cols.items():
+                    if col not in have:
+                        self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
             for k, v in DEFAULT_SETTINGS.items():
                 self.conn.execute(
                     "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
@@ -119,16 +146,20 @@ class DB:
         return self._one("SELECT * FROM routes WHERE id = ?", (route_id,))
 
     def add_route(self, origin, dest, first_dep, last_dep, lengths,
-                  refresh_hours=6, target_price=None, alert_nonstop=False):
+                  refresh_hours=6, target_price=None, alert_nonstop=False,
+                  adults=1, children=0, cabin="economy", weekdays=""):
         return self._exec(
             "INSERT INTO routes(origin, dest, first_dep, last_dep, lengths, refresh_hours,"
-            " target_price, alert_nonstop, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            " target_price, alert_nonstop, created_at, adults, children, cabin, weekdays)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (origin, dest, first_dep, last_dep, lengths, refresh_hours,
-             target_price, int(bool(alert_nonstop)), now_iso()))
+             target_price, int(bool(alert_nonstop)), now_iso(),
+             adults, children, cabin, weekdays))
 
     def update_route(self, route_id, **fields):
         allowed = {"first_dep", "last_dep", "lengths", "refresh_hours",
-                   "target_price", "alert_nonstop", "active", "last_refresh_at"}
+                   "target_price", "alert_nonstop", "active", "last_refresh_at",
+                   "weekdays"}
         sets = {k: v for k, v in fields.items() if k in allowed}
         if not sets:
             return
@@ -142,13 +173,15 @@ class DB:
     def add_check(self, route_id, dep, nights, result: dict):
         return self._exec(
             "INSERT INTO checks(route_id, dep, nights, checked_at, status, cheapest,"
-            " cheapest_airlines, cheapest_stops, nonstop, nonstop_airlines, offers, search_url)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " cheapest_airlines, cheapest_stops, nonstop, nonstop_airlines, offers, search_url,"
+            " cheapest_route, nonstop_route)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (route_id, dep, nights, result.get("checked_at") or now_iso(),
              result["status"], result.get("cheapest"), result.get("cheapest_airlines"),
              result.get("cheapest_stops"), result.get("nonstop"),
              result.get("nonstop_airlines"), result.get("offers"),
-             result.get("search_url")))
+             result.get("search_url"), result.get("cheapest_route"),
+             result.get("nonstop_route")))
 
     def latest_cells(self, route_id):
         """Latest successful check per cell, plus the one before it (for trend)."""
@@ -185,6 +218,14 @@ class DB:
             " FROM checks WHERE route_id = ? AND dep = ? AND nights = ? AND status = 'ok'"
             " ORDER BY checked_at", (route_id, dep, nights))
 
+    def cell_stats(self, route_id):
+        """Lowest and average price ever seen per cell, for deal context."""
+        rows = self._all(
+            "SELECT dep, nights, COUNT(*) AS n, MIN(cheapest) AS low, AVG(cheapest) AS avg,"
+            " MIN(nonstop) AS ns_low, AVG(nonstop) AS ns_avg FROM checks"
+            " WHERE route_id = ? AND status = 'ok' GROUP BY dep, nights", (route_id,))
+        return {(r["dep"], r["nights"]): r for r in rows}
+
     def route_daily_low(self, route_id):
         """Lowest price seen across the whole grid, per day, for a route trend line."""
         return self._all(
@@ -217,16 +258,36 @@ class DB:
         self._exec("UPDATE notifications SET seen = 1 WHERE seen = 0")
 
 
-def cells_for_route(route, today=None):
-    """All (departure date, nights) cells for a route, skipping past dates."""
-    today = today or date.today()
-    first = max(date.fromisoformat(route["first_dep"]), today)
+def parse_weekdays(value) -> set:
+    """"0,4,5" -> {0, 4, 5} (Mon=0). Empty means every day."""
+    return {int(x) for x in str(value or "").split(",") if x.strip()}
+
+
+def departure_dates(route, today=None):
+    """Departure dates in the route's window that fall on its chosen weekdays."""
+    first = date.fromisoformat(route["first_dep"])
+    if today:
+        first = max(first, today)
     last = date.fromisoformat(route["last_dep"])
-    lengths = [int(x) for x in str(route["lengths"]).split(",") if x.strip()]
+    days = parse_weekdays(route.get("weekdays"))
     out = []
     d = first
     while d <= last:
-        for n in lengths:
-            out.append((d.isoformat(), n))
+        if not days or d.weekday() in days:
+            out.append(d)
         d += timedelta(days=1)
     return out
+
+
+def cells_for_route(route, today=None):
+    """All (departure date, nights) cells for a route, skipping past dates."""
+    lengths = [int(x) for x in str(route["lengths"]).split(",") if x.strip()]
+    return [(d.isoformat(), n)
+            for d in departure_dates(route, today or date.today())
+            for n in lengths]
+
+
+def route_pairs(route):
+    """Every (origin, destination) airport pair a route searches."""
+    return [(o, d) for o in str(route["origin"]).split(",")
+            for d in str(route["dest"]).split(",")]

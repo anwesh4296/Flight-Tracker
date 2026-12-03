@@ -21,16 +21,19 @@ class Blocked(Exception):
     """Google refused the request. Caller should back off."""
 
 
-def _google_url(origin, dest, dep, ret):
+CABINS = ("economy", "premium-economy", "business", "first")
+
+
+def _google_url(origin, dest, dep, ret, adults=1, children=0, cabin="economy"):
     try:
-        q = _build_query(origin, dest, dep, ret)
+        q = _build_query(origin, dest, dep, ret, adults, children, cabin)
         return q.url()
     except Exception:
         return (f"https://www.google.com/travel/flights?q=Flights%20from%20{origin}"
                 f"%20to%20{dest}%20on%20{dep}%20through%20{ret}")
 
 
-def _build_query(origin, dest, dep, ret):
+def _build_query(origin, dest, dep, ret, adults=1, children=0, cabin="economy"):
     from fast_flights import FlightQuery, Passengers, create_query
     return create_query(
         flights=[
@@ -38,19 +41,22 @@ def _build_query(origin, dest, dep, ret):
             FlightQuery(date=ret, from_airport=dest, to_airport=origin),
         ],
         trip="round-trip",
-        seat="economy",
-        passengers=Passengers(adults=1),
+        seat=cabin,
+        passengers=Passengers(adults=adults, children=children),
         language="en-US",
         currency="USD",
     )
 
 
-def search_cell(origin: str, dest: str, dep: str, nights: int, proxy: str | None = None) -> dict:
+def search_cell(origin: str, dest: str, dep: str, nights: int, proxy: str | None = None,
+                adults: int = 1, children: int = 0, cabin: str = "economy") -> dict:
+    """Price one round trip for one airport pair. Prices are what Google shows
+    for the whole party of travelers."""
     ret = (date.fromisoformat(dep) + timedelta(days=nights)).isoformat()
     if MOCK:
-        return _mock(origin, dest, dep, nights, ret)
+        return _mock(origin, dest, dep, nights, ret, adults, children, cabin)
 
-    q = _build_query(origin, dest, dep, ret)
+    q = _build_query(origin, dest, dep, ret, adults, children, cabin)
     results, google_cheapest = _fetch_all_offers(q, proxy)
 
     offers = [f for f in results if getattr(f, "price", 0) and f.price > 0]
@@ -79,6 +85,32 @@ def search_cell(origin: str, dest: str, dep: str, nights: int, proxy: str | None
     if google_cheapest and int(google_cheapest) < out["cheapest"]:
         out.update(cheapest=int(google_cheapest),
                    cheapest_airlines="See Google Flights", cheapest_stops=None)
+    return out
+
+
+def combine_results(results):
+    """Merge searches for several airport pairs of one grid square.
+
+    results: list of ((origin, dest), result dict). Returns one result dict
+    with the cheapest fare and the cheapest nonstop across all pairs, and
+    which pair each came from when there is more than one pair."""
+    if len(results) == 1:
+        return results[0][1]
+    ok = [(pair, r) for pair, r in results if r.get("status") == "ok"]
+    base = {"checked_at": max(r["checked_at"] for _, r in results),
+            "offers": sum(r.get("offers") or 0 for _, r in results)}
+    if not ok:
+        return {**base, "status": "empty", "search_url": results[0][1].get("search_url")}
+    (co, cd), best = min(ok, key=lambda x: x[1]["cheapest"])
+    out = {**base, "status": "ok", "search_url": best["search_url"],
+           "cheapest": best["cheapest"], "cheapest_airlines": best["cheapest_airlines"],
+           "cheapest_stops": best["cheapest_stops"], "cheapest_route": f"{co}-{cd}",
+           "nonstop": None, "nonstop_airlines": None, "nonstop_route": None}
+    ns = [(pair, r) for pair, r in ok if r.get("nonstop") is not None]
+    if ns:
+        (no, nd), r = min(ns, key=lambda x: x[1]["nonstop"])
+        out.update(nonstop=r["nonstop"], nonstop_airlines=r["nonstop_airlines"],
+                   nonstop_route=f"{no}-{nd}")
     return out
 
 
@@ -124,7 +156,7 @@ def _fetch_all_offers(q, proxy):
 
 
 # ---------------------------------------------------------------- mock data
-def _mock(origin, dest, dep, nights, ret):
+def _mock(origin, dest, dep, nights, ret, adults=1, children=0, cabin="economy"):
     seed = int(hashlib.md5(f"{origin}{dest}{dep}{nights}".encode()).hexdigest()[:8], 16)
     rng = random.Random(seed)
     d = date.fromisoformat(dep)
@@ -133,13 +165,15 @@ def _mock(origin, dest, dep, nights, ret):
     base = 210 + weekend + holiday + nights * 6 + rng.randint(0, 60)
     # drift over time so history charts have something to show
     drift = int(25 * random.uniform(-1, 1))
-    cheapest = max(99, base + drift)
-    nonstop = cheapest + rng.choice([0, 45, 80, 120])
+    party = adults + 0.8 * children
+    cabin_x = {"premium-economy": 1.6, "business": 3.2, "first": 4.5}.get(cabin, 1)
+    cheapest = int(max(99, base + drift) * party * cabin_x)
+    nonstop = cheapest + int(rng.choice([0, 45, 80, 120]) * party * cabin_x)
     airlines = rng.choice(["Frontier", "Spirit", "American", "Delta", "Southwest", "United"])
     return {
         "checked_at": now_iso(),
         "status": "ok",
-        "search_url": _google_url(origin, dest, dep, ret),
+        "search_url": _google_url(origin, dest, dep, ret, adults, children, cabin),
         "offers": rng.randint(6, 14),
         "cheapest": cheapest,
         "cheapest_airlines": airlines,

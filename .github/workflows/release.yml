@@ -1,0 +1,107 @@
+# Builds the Windows and Mac apps and publishes them as a GitHub Release.
+#
+# To release: set __version__ in tracker/__init__.py (say "1.2.0"), commit,
+# then push a matching tag:
+#     git tag v1.2.0 && git push origin main v1.2.0
+#
+# "Run workflow" on the Actions tab builds both apps without releasing them;
+# download them from the run's Artifacts to try them first.
+
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: Windows
+          - os: macos-latest          # Apple Silicon (M1 and newer)
+            platform: macOS
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install libraries
+        run: python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Run tests
+        run: python -m pytest tests -q
+
+      - name: Read version
+        id: version
+        run: |
+          v=$(python -c "import tracker; print(tracker.__version__)")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$v" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match __version__ $v in tracker/__init__.py"
+            exit 1
+          fi
+
+      - name: Record repository for update checks
+        run: echo 'REPO = "${{ github.repository }}"' > tracker/_build.py
+
+      - name: Build
+        run: pyinstaller --noconfirm --clean flight_tracker.spec
+
+      - name: Check the packaged app starts (Mac)
+        if: runner.os == 'macOS'
+        run: '"dist/Flight Tracker.app/Contents/MacOS/Flight Tracker" --self-test'
+
+      - name: Check the packaged app starts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\Flight Tracker\Flight Tracker.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "Self-test failed with exit code $($p.ExitCode)"; exit 1 }
+
+      - name: Zip (Mac)
+        if: runner.os == 'macOS'
+        # ditto keeps the app bundle's links and permissions intact.
+        run: ditto -c -k --keepParent "dist/Flight Tracker.app" "FlightTracker-${{ steps.version.outputs.version }}-macOS.zip"
+
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "dist\Flight Tracker" -DestinationPath "FlightTracker-${{ steps.version.outputs.version }}-Windows.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlightTracker-${{ matrix.platform }}
+          path: FlightTracker-*.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/*.zip \
+            --title "Flight Tracker ${GITHUB_REF_NAME#v}" \
+            --notes-file docs/INSTALL.md

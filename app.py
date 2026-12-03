@@ -170,13 +170,34 @@ def run_window(api: Api, db: DB, refresher: Refresher, instance: SingleInstance,
     webview.start(debug=False)
 
 
+def self_test() -> int:
+    """Used by the release workflow on the packaged app: exit 0 only if every
+    bundled piece loads. Starts no window, tray or searches."""
+    try:
+        import fast_flights  # noqa: F401
+        import pystray  # noqa: F401
+        import webview  # noqa: F401
+        from fast_flights import create_query  # noqa: F401
+        from tracker import airports
+        assert airports.available() and airports.resolve("MCO") == "MCO"
+        assert (ui_dir() / "index.html").is_file() and (assets_dir() / "icon.png").is_file()
+    except Exception:
+        logging.basicConfig()
+        logging.exception("Self-test failed")
+        return 1
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--browser", action="store_true", help="Use a web browser instead of a window")
     ap.add_argument("--background", action="store_true",
                     help="Start hidden in the tray or menu bar (used when starting at sign-in)")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
 
     setup_logging()
     instance = SingleInstance()

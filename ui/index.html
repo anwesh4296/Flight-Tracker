@@ -62,6 +62,7 @@
     <span id="statusText">Starting</span>
     <span class="progress" id="progress" hidden><i id="progressBar"></i></span>
     <span class="spacer"></span>
+    <button id="updateBtn" class="link update" hidden></button>
     <button id="pauseBtn" class="link">Pause searches</button>
     <button id="settingsBtn" class="link">Settings</button>
     <button id="bellBtn" class="link bell" aria-label="Alerts">Alerts <b id="bellCount" hidden></b></button>
@@ -76,14 +77,73 @@
 <dialog id="routeDialog">
   <form id="routeForm" method="dialog">
     <h2 id="routeDialogTitle">Add a route</h2>
-    <div class="row two">
-      <label>From<input name="origin" maxlength="3" placeholder="AUS" required autocomplete="off"></label>
-      <label>To<input name="dest" maxlength="3" placeholder="MCO" required autocomplete="off"></label>
+    <div class="ap" data-field="origin">
+      <label for="originInput">From</label>
+      <div class="ap-field">
+      <div class="ap-box">
+        <span class="ap-chips"></span>
+        <input id="originInput" class="ap-input" type="text" role="combobox" autocomplete="off" spellcheck="false"
+               aria-autocomplete="list" aria-expanded="false" aria-controls="originList" aria-describedby="originHint"
+               placeholder="City, airport or code">
+      </div>
+      <ul id="originList" class="ap-list" role="listbox" aria-label="Matching airports" hidden></ul>
+      </div>
+      <small id="originHint" class="ap-hint"></small>
+      <input type="hidden" name="origin">
     </div>
+    <div class="ap" data-field="dest">
+      <label for="destInput">To</label>
+      <div class="ap-field">
+      <div class="ap-box">
+        <span class="ap-chips"></span>
+        <input id="destInput" class="ap-input" type="text" role="combobox" autocomplete="off" spellcheck="false"
+               aria-autocomplete="list" aria-expanded="false" aria-controls="destList" aria-describedby="destHint"
+               placeholder="City, airport or code">
+      </div>
+      <ul id="destList" class="ap-list" role="listbox" aria-label="Matching airports" hidden></ul>
+      </div>
+      <small id="destHint" class="ap-hint"></small>
+      <input type="hidden" name="dest">
+    </div>
+    <div class="row three">
+      <label>Adults
+        <select name="adults">
+          <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option>
+          <option>6</option><option>7</option><option>8</option><option>9</option>
+        </select>
+      </label>
+      <label>Children
+        <select name="children">
+          <option>0</option><option>1</option><option>2</option><option>3</option><option>4</option>
+          <option>5</option><option>6</option><option>7</option><option>8</option>
+        </select>
+      </label>
+      <label>Cabin
+        <select name="cabin">
+          <option value="economy">Economy</option>
+          <option value="premium-economy">Premium economy</option>
+          <option value="business">Business</option>
+          <option value="first">First</option>
+        </select>
+      </label>
+    </div>
+    <p class="note" id="lockedNote" hidden>Airports, travelers and cabin can't change once a route has price history. Add a new route to track a different trip.</p>
     <div class="row two">
       <label>First departure<input name="first_dep" type="date" required></label>
       <label>Last departure<input name="last_dep" type="date" required></label>
     </div>
+    <fieldset class="days">
+      <legend>Leave on</legend>
+      <div class="day-pills">
+        <label><input type="checkbox" name="weekdays" value="0" checked><span>Mon</span></label>
+        <label><input type="checkbox" name="weekdays" value="1" checked><span>Tue</span></label>
+        <label><input type="checkbox" name="weekdays" value="2" checked><span>Wed</span></label>
+        <label><input type="checkbox" name="weekdays" value="3" checked><span>Thu</span></label>
+        <label><input type="checkbox" name="weekdays" value="4" checked><span>Fri</span></label>
+        <label><input type="checkbox" name="weekdays" value="5" checked><span>Sat</span></label>
+        <label><input type="checkbox" name="weekdays" value="6" checked><span>Sun</span></label>
+      </div>
+    </fieldset>
     <label>Trip lengths, in nights<input name="lengths" placeholder="3, 4, 5, 7" required></label>
     <div class="row two">
       <label>Check every
@@ -94,7 +154,7 @@
           <option value="24">24 hours</option>
         </select>
       </label>
-      <label>Alert me at or below ($)<input name="target_price" type="number" min="1" placeholder="Optional"></label>
+      <label><span id="targetLabel">Alert me at or below ($)</span><input name="target_price" type="number" min="1" placeholder="Optional"></label>
     </div>
     <label class="check"><input type="checkbox" name="alert_nonstop"> Only alert on nonstop fares</label>
     <p class="estimate" id="estimate"></p>
@@ -123,10 +183,21 @@
       <small>Only needed if you're blocked often.</small>
     </label>
     <label class="check"><input type="checkbox" name="desktop_notifications"> Show desktop notifications for price alerts</label>
+    <label>Phone alerts (ntfy topic, optional)
+      <span class="inline">
+        <input name="ntfy_topic" placeholder="Leave empty for no phone alerts" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn" id="ntfyTestBtn">Send test</button>
+      </span>
+      <small>Install the free <b>ntfy</b> app on your phone and subscribe to the same topic name.
+        Anyone who knows the name can read the alerts, so use a hard-to-guess one.
+        <button type="button" class="link inline-link" id="ntfySuggestBtn">Make one up for me</button></small>
+    </label>
     <label class="check"><input type="checkbox" name="keep_in_tray"> <span id="keepLabel">Keep checking prices in the tray when I close the window</span></label>
     <label class="check" id="startupRow"><input type="checkbox" name="start_with_windows"> <span id="startupLabel">Start with Windows, hidden in the tray</span></label>
+    <label class="check" id="updatesRow"><input type="checkbox" name="check_updates"> Tell me when a new version is available</label>
     <p class="form-error" id="settingsError" role="alert"></p>
     <div class="dialog-actions">
+      <small id="versionText"></small>
       <span class="spacer"></span>
       <button type="button" class="btn" data-close>Cancel</button>
       <button type="submit" class="btn primary">Save settings</button>

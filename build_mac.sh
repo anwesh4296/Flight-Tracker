@@ -36,16 +36,7 @@ python -m pip install --no-cache-dir --upgrade pip >/dev/null
 python -m pip install --no-cache-dir -r requirements.txt pyinstaller
 
 echo "Building the app..."
-pyinstaller --noconfirm --clean --windowed \
-  --name "Flight Tracker" \
-  --icon assets/icon.icns \
-  --osx-bundle-identifier app.flighttracker \
-  --add-data "ui:ui" \
-  --add-data "assets:assets" \
-  --collect-all fast_flights \
-  --collect-submodules google.protobuf \
-  --hidden-import pystray._darwin \
-  app.py
+pyinstaller --noconfirm --clean flight_tracker.spec
 
 echo
 echo "Done. Your app is at:  dist/Flight Tracker.app"

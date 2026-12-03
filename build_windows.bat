@@ -31,16 +31,7 @@ if not errorlevel 1 (
 )
 
 echo Building the app...
-pyinstaller --noconfirm --clean --windowed ^
-  --name "Flight Tracker" ^
-  --icon assets\icon.ico ^
-  --add-data "ui;ui" ^
-  --add-data "assets;assets" ^
-  --collect-all fast_flights ^
-  --collect-submodules google.protobuf ^
-  --hidden-import plyer.platforms.win.notification ^
-  --hidden-import pystray._win32 ^
-  app.py
+pyinstaller --noconfirm --clean flight_tracker.spec
 if errorlevel 1 goto :fail
 
 echo.

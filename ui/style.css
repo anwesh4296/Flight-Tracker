@@ -223,6 +223,7 @@ button, input, select { font: inherit; color: inherit; }
 .dot.bad { background: var(--dear); }
 .progress { width: 120px; height: 4px; background: var(--rule); border-radius: 2px; overflow: hidden; }
 .progress i { display: block; height: 100%; background: var(--cheap); width: 0; transition: width .4s; }
+.statusbar .update { color: var(--cheap); font-weight: 600; }
 .bell b { background: var(--dear); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 11px; margin-left: 2px; }
 
 .popover {
@@ -244,9 +245,73 @@ dialog h2 { font: 600 22px var(--display); margin: 0 0 4px; }
 dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-2); }
 dialog input:not([type="checkbox"]), dialog select { width: 100%; min-width: 0; }
 dialog input, dialog select { border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 8px 10px; background: #fff; color: var(--ink); font-size: 14px; }
-dialog input[name="origin"], dialog input[name="dest"] { font: 600 22px var(--display); text-transform: uppercase; letter-spacing: .04em; }
 dialog small { color: var(--ink-3); }
 dialog .row.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+dialog .row.three { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 12px; }
+dialog form { max-height: calc(100vh - 40px); overflow-y: auto; }
+dialog .note { margin: -4px 0 0; font-size: 12px; color: var(--ink-3); }
+dialog .inline { display: flex; gap: 8px; }
+dialog .inline input { flex: 1; }
+dialog .inline-link { padding: 0; font-size: inherit; color: var(--focus); }
+
+/* airport picker */
+.ap-field { position: relative; }
+.ap { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.ap-box {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  border: 1px solid var(--rule); border-radius: var(--r-sm); background: #fff;
+  padding: 5px 6px; min-height: 44px; cursor: text;
+}
+.ap-box:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ap-box.disabled { background: var(--panel); cursor: default; }
+dialog .ap-box .ap-input { flex: 1; min-width: 12ch; width: auto; border: 0; padding: 4px; font-size: 15px; outline: none; background: transparent; }
+.ap-chips { display: contents; }
+.chip {
+  display: inline-flex; align-items: center; gap: 2px;
+  background: var(--ink); color: #fff; border-radius: 3px;
+  font: 600 17px/1 var(--display); letter-spacing: .04em; padding: 5px 4px 5px 8px;
+}
+.chip button { border: 0; background: none; color: #C9D3DC; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 4px; border-radius: 2px; }
+.chip button:hover { color: #fff; background: rgba(255,255,255,.15); }
+.ap-box.disabled .chip { padding-right: 8px; }
+.ap-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 5;
+  list-style: none; margin: 0; padding: 4px; max-height: 300px; overflow-y: auto;
+  background: #fff; border: 1px solid var(--rule); border-radius: var(--r-sm);
+  box-shadow: 0 10px 28px rgba(23, 38, 54, .2);
+}
+.ap-list li {
+  display: grid; grid-template-columns: 3.6em 1fr; gap: 0 8px; align-items: baseline;
+  padding: 7px 8px; border-radius: 3px; cursor: pointer; color: var(--ink);
+}
+.ap-list li[aria-selected="true"] { background: #E3EAF4; }
+.ap-list li .c { font: 600 17px/1.1 var(--display); letter-spacing: .03em; grid-row: span 2; }
+.ap-list li .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-list li .w { font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-list li.metro .c { color: var(--cheap); font-size: 13px; letter-spacing: 0; font-family: var(--body); }
+.ap-list li.empty { display: block; color: var(--ink-3); cursor: default; }
+.ap-hint { min-height: 1.2em; }
+
+/* departure days */
+fieldset.days { border: 0; margin: 0; padding: 0; min-width: 0; }
+fieldset.days legend { font-size: 13px; color: var(--ink-2); padding: 0; margin-bottom: 4px; }
+.day-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+dialog .day-pills label { position: relative; display: block; }
+.day-pills input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.day-pills span {
+  display: block; padding: 6px 0; width: 50px; text-align: center; font-size: 13px;
+  border: 1px solid var(--rule); border-radius: var(--r-sm); background: #fff; color: var(--ink-3);
+}
+.day-pills input:checked + span { background: var(--ink); border-color: var(--ink); color: #fff; }
+.day-pills input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* deal context in the detail panel */
+.deal { margin-top: 12px; padding: 10px 12px; border-radius: var(--r-sm); background: #fff; border: 1px solid var(--rule); font-size: 13px; }
+.deal .badge { display: inline-block; font-weight: 600; padding: 2px 8px; border-radius: 3px; margin-bottom: 6px; }
+.deal .badge.good { background: #DCEFE8; color: #0F5A47; }
+.deal .badge.bad { background: #F6E1E5; color: #8E2E41; }
+.deal .badge.flat { background: var(--mid); color: var(--ink-2); }
+.deal p { margin: 0; color: var(--ink-2); }
 dialog label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
 .estimate { margin: 0; font-size: 13px; color: var(--ink-2); min-height: 1.2em; }
 .form-error { margin: 0; color: var(--danger); font-size: 13px; min-height: 0; }

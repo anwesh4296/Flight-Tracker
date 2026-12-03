@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Build output
+build/
+dist/
+
+# Written by the release workflow
+tracker/_build.py
+
+# Local data while developing (FLIGHT_TRACKER_DB, "run_from_source.sh mock")
+*.db
+*.db-shm
+*.db-wal
+*.log
+.DS_Store
